@@ -18,7 +18,7 @@ import gmsh
 dimLine = 1
 dimSurf = 2
 dimVol  = 3
-flagEmbedLines          = False                     # If parachute mesh = True, embed suspension lines (i.e. create dressing surfaces)?
+flagEmbedLines          = False                     # True = embed suspension lines for fluid mesh (i.e. create dressing surfaces)
 flagRecombine           = False                     # False = triangular surface elements, True = quad surface elements
 flagWriteTecplot        = False                     # Write Tecplot files for parachute mesh? (can be slow)
 flagWriteFrames         = True                      # Write c/eframes for AERO?
@@ -32,6 +32,8 @@ apparateAngleX          = 0.0                       # [deg] rotate parachute sys
 apparateAngleY          = 0.0                       # [deg] rotate parachute system about riser start point by specified degrees (y-axis rotation)
 flagTransfiniteMesh     = False                      # Do transfinite mesh (structured triangles)? Or more unstructured appraoch?
 EPS                     = 1.0e-14                   # A very small number
+NumThreads              = 8
+
 
 
 # Class definition
@@ -59,9 +61,14 @@ class ParachuteClass:
 
     
 
+
     def main (self, outputDir, payloadName, meshEmbedded, inputEmbedded):
         """ Run through tasks to create parachute model/mesh
         """
+        # Recombination is only supported with transfinite meshing
+        if flagRecombine and not flagTransfiniteMesh:
+            raise ValueError("flagRecombine = True requires flagTransfiniteMesh = True.")
+
         import os
         from runMeshGen import outputEmbeddedPrefix
         from meshGen_utils import runXP2EXO, runFEM2TOP
@@ -104,6 +111,7 @@ class ParachuteClass:
         runFEM2TOP (outputDir, "payloadOnly_meshStructure")
         runXP2EXO (outputDir+"/"+"payloadOnly_meshStructure")        
 
+
         
 
     def createMesh (self, meshType, flagEmbedLines=True, flagRecombine=False):
@@ -118,9 +126,14 @@ class ParachuteClass:
         # Init pygmsh models to collect all elements
         gmsh.initialize()
         gmsh.model.add(meshType)
+        
+        # Enable multiple threads
+        gmsh.option.setNumber("General.NumThreads", NumThreads)
+        gmsh.option.setNumber("Mesh.MaxNumThreads2D", NumThreads)
 
         # Set verbosity level
         gmsh.option.setNumber("General.Verbosity", self.verbosity)
+
 
         # BRIDLE
         name = "Bridle"
@@ -129,6 +142,7 @@ class ParachuteClass:
         if meshType == "structure"  or  (meshType == "fluid" and flagEmbedLines == True):
             self.createMeshRadials (name=name, ds=0.05, pStart=p0, pEnd=p1, radius=var["Bridle"]["r"], factorSpacing=0.05, iMax=var["Bridle"]["n_lines"], meshType=meshType)
         self.attributes[name] = {"matAttribute": 1, "elementType": 191, "elementName": "NLBAR"}
+
         
         # RISER
         name = "Riser"
@@ -138,6 +152,7 @@ class ParachuteClass:
             self.createMeshRadials (name=name, ds=0.05, pStart=p0, pEnd=p1, radius=var["Riser"]["r"], factorSpacing=0.05, iMax=1, meshType=meshType)
         self.attributes[name] = {"matAttribute": 2, "elementType": 191, "elementName": "NLBAR"}
         pRiserStart = p0
+
                                  
         # SUSPENSION LINES
         name = "SuspensionLines"
@@ -149,6 +164,7 @@ class ParachuteClass:
             self.createMeshRadials (name=name, ds=0.05, pStart=p0, pEnd=p1, radius=var["SuspensionLines"]["r"], factorSpacing=0.05, iMax=var["SuspensionLines"]["n_lines"], meshType=meshType)
         self.attributes[name] = {"matAttribute": 3, "elementType": 191, "elementName": "NLBAR"}
         pSuspensionLineApex = p0
+
                                  
         # BAND - Radials
         name = "BandRadials"
@@ -157,6 +173,7 @@ class ParachuteClass:
         self.attributes[name] = {"matAttribute": 4, "elementType": 191, "elementName": "NLBAR"}
         pBandStart = p0
         pBandEnd = p1
+
         
         # BAND - Circumferential Reinforcements
         name = "BandLE"
@@ -169,6 +186,7 @@ class ParachuteClass:
         self.attributes[name] = {"matAttribute": 7, "elementType": 191, "elementName": "NLBAR"}
         rBand = [rLoc0, rLoc1]      # save coords - gore mesh will be created at end
         zBand = [zLoc0, zLoc1]      # save coords - gore mesh will be created at end     
+
              
         # GAP LINES
         name = "GapLines"
@@ -178,14 +196,24 @@ class ParachuteClass:
             self.createMeshRadials (name=name, ds=0.05, pStart=p0, pEnd=p1, radius=var["SuspensionLines"]["r"], factorSpacing=0.05, iMax=var["SuspensionLines"]["n_lines"], meshType=meshType)
         self.attributes[name] = {"matAttribute": 3, "elementType": 191, "elementName": "NLBAR"}
 
+
         # DISK - Radials
         name = "DiskRadials"
         p0 = p1
         p1 = [var["Vent"]["d"]/2, 0.0, p1[2]]
-        self.attributes[name] = {"matAttribute": 5, "elementType": 191, "elementName": "NLBAR"}
         pDiskStart = p0
         pDiskEnd = p1
-                                 
+
+        # Check for valid number of panels
+        nGorePanels = int (var["GoreSeams"]["n_gore_panels"])
+        if nGorePanels < 1:
+            raise ValueError("Invalid number of Gore Panels")
+
+        # Iterate to save attributes for each panel
+        for j in range (nGorePanels):
+            nameRadial = "{}Panel{}".format(name, j)
+            self.attributes[nameRadial] = {"matAttribute": 5, "elementType": 191, "elementName": "NLBAR"}
+
         # DISK - Circumferential Reinforcements
         name = "DiskLE"
         rLoc0 = p0[0]
@@ -194,9 +222,22 @@ class ParachuteClass:
         name = "DiskTE"
         rLoc1 = p1[0]
         zLoc1 = zLoc0
-        self.attributes[name] = {"matAttribute": 9, "elementType": 191, "elementName": "NLBAR"}  
+        self.attributes[name] = {"matAttribute": 9, "elementType": 191, "elementName": "NLBAR"}
         rDisk = [rLoc0, rLoc1]      # save coords - gore mesh will be created at end
         zDisk = [zLoc0, zLoc1]      # save coords - gore mesh will be created at end
+                
+        # DISK - Gore Seams
+        name = "DiskGoreSeams"
+        rPrev = rLoc0
+        rSeam = []
+        zSeam = []
+        for j in range(nGorePanels - 1):
+            nameSeam = "{}{}".format(name, j)
+            self.attributes[nameSeam] = {"matAttribute": 11, "elementType": 191, "elementName": "NLBAR"}
+            rSeam.append(rPrev - var["GoreSeams"]["gore_length_{}".format(j)])  # save coords - gore mesh will be created at end
+            zSeam.append(zLoc0)                                                 # save coords - gore mesh will be created at end
+            rPrev = rSeam[j]
+
 
         # VENT LINES
         name = "VentLines"
@@ -207,6 +248,7 @@ class ParachuteClass:
         self.attributes[name] = {"matAttribute": 10, "elementType": 191, "elementName": "NLBAR"} 
         pVentApex = p1
 
+
         # # CREATE PANELS
         
         # Set gore element type
@@ -216,22 +258,59 @@ class ParachuteClass:
         else:
             elementType = 129
             elementName = "TRI3"
+
         
         # BAND - Gores
         name = "BandGores"
         iMax = var["SuspensionLines"]["n_lines"]
         for i in range (iMax):
             self.attributes[name+"_{}".format(i)] = {"matAttribute": 50, "elementType": elementType, "elementName": elementName}
-        self.createMeshPanels (name=name, radialName="BandRadials", circumName=["BandLE", "BandTE"], ds=0.05, rLoc=rBand, zLoc=zBand, iMax=var["SuspensionLines"]["n_lines"], meshType=meshType)
-   
+        self.createMeshPanels (name=name, radialName="BandRadials", circumName=["BandLE", "BandTE"], ds=0.05, rLoc=rBand, zLoc=zBand, seamAngle=[0, 0], iMax=var["SuspensionLines"]["n_lines"], meshType=meshType)
+
+
         # DISK - Gores
         name = "DiskGores"
         iMax = var["SuspensionLines"]["n_lines"]
-        for i in range (iMax):
-            self.attributes[name+"_{}".format(i)] = {"matAttribute": 51, "elementType": elementType, "elementName": elementName, "flagAlternateGores": True}
-        self.createMeshPanels (name=name, radialName="DiskRadials", circumName=["DiskLE", "DiskTE"], ds=0.05, rLoc=rDisk, zLoc=zDisk, iMax=var["SuspensionLines"]["n_lines"], meshType=meshType)
+        circumName = [None, None]
+        rLocPanel  = [None, None]
+        zLocPanel  = [None, None]
+        seamAngle  = [None, None]
+        # Use a common target edge spacing in [m] for the Disk panels when doing transfinite mesh
+        if flagTransfiniteMesh:
+            global_ds = 0.05
+        else:
+            global_ds = None
+        # Collect one row of panels per radial gore
+        diskPanels = []
+        for j in range (nGorePanels):
+            namePanel = "{}Panel{}".format(name, j)
+            radialName = "DiskRadialsPanel{}".format(j)
+            if j == 0:
+                circumName[0] = "DiskLE"
+                rLocPanel[0]  = rDisk[0]
+                zLocPanel[0]  = zDisk[0]
+                seamAngle[0]  = 0
+            else:
+                circumName[0] = "DiskGoreSeams{}".format(j-1)
+                rLocPanel[0]  = rSeam[j-1]
+                zLocPanel[0]  = zSeam[j-1]
+                seamAngle[0]  = var["GoreSeams"]["theta"]
+            if j == (nGorePanels - 1):
+                circumName[1] = "DiskTE"
+                rLocPanel[1]  = rDisk[1]
+                zLocPanel[1]  = zDisk[1]
+                seamAngle[1]  = 0
+            else:
+                circumName[1] = "DiskGoreSeams{}".format(j)
+                rLocPanel[1]  = rSeam[j]
+                zLocPanel[1]  = zSeam[j]
+                seamAngle[1]  = var["GoreSeams"]["theta"]
+            for i in range (iMax):
+                self.attributes[namePanel+"_{}".format(i)] = {"matAttribute": 51, "elementType": elementType, "elementName": elementName, "flagAlternateGores": True}
+            panels = self.createMeshPanels(name=namePanel, radialName=radialName, circumName=circumName, ds=0.05, rLoc=rLocPanel, zLoc=zLocPanel, seamAngle=seamAngle, iMax=iMax, meshType=meshType, global_ds=global_ds)
+            diskPanels.append(panels)
 
-        
+            
         # MESH GEOMETRY
         
         # Apply min number of points to curved lines
@@ -240,6 +319,8 @@ class ParachuteClass:
         # Apply transfinite method to all entities
         if flagTransfiniteMesh == True:
             gmsh.model.mesh.setTransfiniteAutomatic(recombine=flagRecombine)
+            # Override the automatic Disk edge counts so that both sides of each seam use the same subdivision
+            self.setDiskTransfinite(diskPanels, global_ds, flagRecombine)            
         
         # Else set meshing algorithm:
         #  1: MeshAdapt, 2: Automatic, 3: Initial mesh only, 5: Delaunay, 6: Frontal-Delaunay, 7: BAMG, 8: Frontal-Delaunay for Quads, 9: Packing of Parallelograms, 11: Quasi-structured Quad
@@ -256,10 +337,10 @@ class ParachuteClass:
         gmsh.model.mesh.removeDuplicateNodes()
         gmsh.model.mesh.removeDuplicateElements()
         
-        # If quad mesh, start up gmsh GUI to inspect - note need to work more output/etc. for future
+        # If quad mesh, recombine triangles into quads
         if flagRecombine == True:
             gmsh.model.mesh.recombine()
-            #gmsh.fltk.run()
+            #gmsh.fltk.run()        # uncomment if needing to debug/inspect mesh in GUI
             
         
         # CONVERT TO INTERNAL DATA    
@@ -275,10 +356,11 @@ class ParachuteClass:
             self.createFoldParachuteDisplacements (foldDist, pRiserStart, pSuspensionLineApex, pBandStart, pBandEnd, pDiskStart, pDiskEnd, pVentApex)
             print (">> >> >> Calculating mesh rotations for folding...")
             self.calcFoldParachuteRotations()
-               
+                       
         # Finalize mesh
         gmsh.finalize()
      
+
 
 
     def createFoldParachuteDisplacements (self, foldDist, pRiserStart, pSuspensionLineApex, pBandStart, pBandEnd, pDiskStart, pDiskEnd, pVentApex):
@@ -552,7 +634,6 @@ class ParachuteClass:
         # Save final rotations to data class
         self.data["structure"]["rotation"] = rotation
                    
-  
   
   
 
@@ -958,34 +1039,31 @@ class ParachuteClass:
             # Assign physical groups to model
             gmsh.model.addPhysicalGroup (dimVol, volumeGroup, name="{}".format(name))
             gmsh.model.addPhysicalGroup (dimSurf, surfaceGroup, name="{}".format(name))
-
                 
-                ### TO DO LATER
-                # Create cone for cutback portion if multiple lines
-                # if iMax > 1:
-                    # if abs (z0 - pStart[2]) > EPS:
-                        # pBase = p0
-                        # pTip = pStart
-                    # else:
-                        # pBase = p1
-                        # pTip = pEnd
-                    # model.characteristic_length_max = dsTmp
-                    # volume.append (model.add_cone (pBase, (np.array(pTip)-np.array(pBase)), radius, 0))
-        
+            ### TO DO LATER
+            # Create cone for cutback portion if multiple lines
+            # if iMax > 1:
+                # if abs (z0 - pStart[2]) > EPS:
+                    # pBase = p0
+                    # pTip = pStart
+                # else:
+                    # pBase = p1
+                    # pTip = pEnd
+                # model.characteristic_length_max = dsTmp
+                # volume.append (model.add_cone (pBase, (np.array(pTip)-np.array(pBase)), radius, 0))
+
+      
 
 
-        
-
-
-
-    def createMeshPanels (self, name, radialName, circumName, ds, rLoc, zLoc, iMax, meshType):
+    def createMeshPanels (self, name, radialName, circumName, ds, rLoc, zLoc, seamAngle, iMax, meshType, global_ds=None):
         """ Create circumferential reiforcement lines mesh - i.e. segmented lines that are circumferential around z-axis in single z-plane
                 name = name of component
                 radialName = name of set of radials (sides of panel)
-                circumName = name of set of circumferentials (LE/TE of panel
+                circumName = 2-element name of set of circumferentials (LE/TE of panel)
                 ds = nominal mesh spacing [m]
                 rLoc = 2-element list of radial locations (relative to z-axis) of line segment endpoints
                 zLoc = 2-element list of z locations of line
+                seamAngle = 2-element list of seam angles at LE and TE of panel
                 iMax = number of segments (e.g. gores)
                 meshType = fluid or structure
         """
@@ -993,26 +1071,65 @@ class ParachuteClass:
         from math import pi
                 
         print (">> >> >> Creating Geometry: {}".format (name))
+
+        # Check seam geometry
+        seamAngleLE, seamAngleTE = seamAngle
+        if (seamAngleLE != 0.0 or seamAngleTE != 0.0) and iMax % 2 != 0:
+            raise ValueError("Zigzag seams require an even number of gores.")
                 
         # Iterate over segments
         linesLE = []
         linesTE = []
         linesRadials = []
+        panels = []        
         for i in range (iMax):      
             theta0 = 2.0 * pi * (i / iMax)
             theta1 = 2.0 * pi * ((i + 1) / iMax)
-            
+                     
+            # Calculate center angle of current gore
+            thetaMid = 0.5 * (theta0 + theta1)
+
+            # Alternate seam inclination between adjacent gores
+            sign = 1.0 if i % 2 == 0 else -1.0
+
+            # Define function to calculate radius at each boundary
+            def getRadius(rCenter, seamAngleTmp, theta):
+                # Keep non-inclined edges unchanged
+                if seamAngleTmp == 0.0:
+                    return rCenter
+                # Calculate seam inclination
+                beta = np.deg2rad(seamAngleTmp) * sign
+                # Intersection between inclined straight seam and the radial boundary of the gore
+                dTheta = theta - thetaMid
+                denominator = np.cos(beta + dTheta)
+                if denominator <= 0.0 or np.cos(beta) <= 0.0:
+                    raise ValueError("Invalid seam angle")
+                return rCenter * np.cos(beta) / denominator
+
+            # Set radial value at corners of current gore panel
+            r0Left  = getRadius(rLoc[0], seamAngleLE, theta0)
+            r0Right = getRadius(rLoc[0], seamAngleLE, theta1)
+            r1Left  = getRadius(rLoc[1], seamAngleTE, theta0)
+            r1Right = getRadius(rLoc[1], seamAngleTE, theta1)
+
             # Calculate points of polygon surface
-            p0 = [rLoc[0]*np.cos(theta0), rLoc[0]*np.sin(theta0), zLoc[0]]
-            p1 = [rLoc[0]*np.cos(theta1), rLoc[0]*np.sin(theta1), zLoc[0]]
-            p2 = [rLoc[1]*np.cos(theta1), rLoc[1]*np.sin(theta1), zLoc[1]]
-            p3 = [rLoc[1]*np.cos(theta0), rLoc[1]*np.sin(theta0), zLoc[1]]
+            p0 = [r0Left*np.cos(theta0),  r0Left*np.sin(theta0), zLoc[0]]
+            p1 = [r0Right*np.cos(theta1), r0Right*np.sin(theta1), zLoc[0]]
+            p2 = [r1Right*np.cos(theta1), r1Right*np.sin(theta1), zLoc[1]]
+            p3 = [r1Left*np.cos(theta0),  r1Left*np.sin(theta0), zLoc[1]]
             
-            # Calculate minimum spacing
-            ds0 = min (ds, (np.linalg.norm (np.array(p1) - np.array(p0)) / self.minPointsEdge))
-            ds1 = min (ds, (np.linalg.norm (np.array(p2) - np.array(p1)) / self.minPointsEdge))
-            ds2 = min (ds, (np.linalg.norm (np.array(p3) - np.array(p2)) / self.minPointsEdge))
-            ds3 = min (ds, (np.linalg.norm (np.array(p0) - np.array(p3)) / self.minPointsEdge))
+            # If transfinite mesh, use global spacing value
+            if global_ds is not None:
+                ds0 = global_ds
+                ds1 = global_ds
+                ds2 = global_ds
+                ds3 = global_ds
+            # Else calculate spacing based on minPointsEdge parameter
+            else:
+                ds0 = min (ds, (np.linalg.norm (np.array(p1) - np.array(p0)) / self.minPointsEdge))
+                ds1 = min (ds, (np.linalg.norm (np.array(p2) - np.array(p1)) / self.minPointsEdge))
+                ds2 = min (ds, (np.linalg.norm (np.array(p3) - np.array(p2)) / self.minPointsEdge))
+                ds3 = min (ds, (np.linalg.norm (np.array(p0) - np.array(p3)) / self.minPointsEdge))
             
             # Create points and lines for mesh
             points = []
@@ -1034,6 +1151,10 @@ class ParachuteClass:
             gmsh.model.occ.synchronize()
             surface = gmsh.model.occ.addPlaneSurface (curves)
             gmsh.model.occ.synchronize()
+
+            # Save the face and its four boundary curves so that edge counts can be assigned after all Disk panels exist
+            if global_ds is not None:
+                panels.append ((surface, lines))         
                 
             # Append lines to lists
             linesLE.append      (lines[0])
@@ -1046,17 +1167,71 @@ class ParachuteClass:
             
             # Save theta [rad] bounds of current gore to attributes
             self.attributes[name+"_{}".format(i)]["thetaBounds"] = [theta0, theta1]
-                
+        
+        # Get list of current physical groups for lines - need this to avoid replacing names of existing gore seams and creating orphan groups without names
+        existingPhysicalGroups = {gmsh.model.getPhysicalName(d, t) for d, t in gmsh.model.getPhysicalGroups(dimLine)}
+        
         # Assign physical group to lines for structure mesh
         if meshType == "structure":
-            if radialName != None:
+            if radialName != None    and radialName    not in existingPhysicalGroups:
                 gmsh.model.addPhysicalGroup (dimLine, linesRadials, name=radialName)
-            if circumName != None:
+            if circumName[0] != None and circumName[0] not in existingPhysicalGroups:
                 gmsh.model.addPhysicalGroup (dimLine, linesLE, name=circumName[0])
+            if circumName[1] != None and circumName[1] not in existingPhysicalGroups:
                 gmsh.model.addPhysicalGroup (dimLine, linesTE, name=circumName[1])
-                        
+                
         # Synchronize model
         gmsh.model.occ.synchronize()
+
+        return panels
+
+
+
+
+    def setDiskTransfinite (self, diskPanels, global_ds, recombine):
+        """ If transfinite meshing for canopy, iterate over gore panels to make sure mesh nodes are aligned
+                diskPanels = list of gores, with panel data for each (i.e. gmsh line and surface entities)
+                global_ds = transfinite mesh spacing [m]
+                recombine = True if recombining triangles into quads, False if not
+        """
+        from math import ceil
+
+        occ = gmsh.model.occ
+        mesh = gmsh.model.mesh
+
+        def nodeCount (curves):
+            longest = 0.0
+            for curve in curves:
+                length = occ.getMass (dimLine, curve)
+                longest = max (longest, length)
+            # Use the longest curve to set the shared interval count
+            return max (self.minPointsEdge, ceil (longest / global_ds)) + 1
+
+        # Edges 0 and 2 run across the gore, and edges 1 and 3 run radially
+        # Use one circumferential node count so opposite edges of each panel and both sides of each cross seam have matching counts
+        linesCirc = []
+        for row in diskPanels:
+            for surface, lines in row:
+                linesCirc.append (lines[0])
+                linesCirc.append (lines[2])
+        nCirc = nodeCount (linesCirc)
+
+        # Radial lengths differ between panel rows
+        # Use one count per row so that adjacent gores match along their radial boundaries
+        for row in diskPanels:
+            linesRad = []
+            for surface, lines in row:
+                linesRad.append (lines[1])
+                linesRad.append (lines[3])
+            nRad = nodeCount (linesRad)
+
+            counts = [nCirc, nRad, nCirc, nRad]
+            for surface, lines in row:
+                for i in range (len (lines)):
+                    mesh.setTransfiniteCurve (lines[i], counts[i])
+                mesh.setTransfiniteSurface (surface)
+                if recombine:
+                    mesh.setRecombine (dimSurf, surface)
 
 
 
@@ -1211,7 +1386,6 @@ class ParachuteClass:
             
             # Copy frame data back to cell set
             self.data["structure"]["cell_set"][setName]["frames"] = frameList
- 
             
             
         
