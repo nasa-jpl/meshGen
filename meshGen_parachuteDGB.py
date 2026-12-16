@@ -19,7 +19,7 @@ dimLine = 1
 dimSurf = 2
 dimVol  = 3
 flagEmbedLines          = False                     # True = embed suspension lines for fluid mesh (i.e. create dressing surfaces)
-flagRecombine           = False                     # False = triangular surface elements, True = quad surface elements
+flagRecombine           = True                      # False = triangular surface elements, True = quad surface elements
 flagWriteTecplot        = False                     # Write Tecplot files for parachute mesh? (can be slow)
 flagWriteFrames         = True                      # Write c/eframes for AERO?
 flagWriteSurfaceTopo    = True                      # Write surface topology files for AERO?
@@ -30,7 +30,8 @@ foldType                = "triangle"                # triangle or parabolic for 
 foldDist                = 0.2                       # [m] folding distance input - i.e. distance of band radials to z-axis when folded (smaller will be tighter folding)
 apparateAngleX          = 0.0                       # [deg] rotate parachute system about riser start point by specified degrees (x-axis rotation)
 apparateAngleY          = 0.0                       # [deg] rotate parachute system about riser start point by specified degrees (y-axis rotation)
-flagTransfiniteMesh     = False                      # Do transfinite mesh (structured triangles)? Or more unstructured appraoch?
+flagTransfiniteMesh     = True                      # Do transfinite mesh (structured triangles)? Or more unstructured appraoch?
+flagAltGoreDiags        = True                      # Alternate triangle diagonals between adjacent Disk gores
 EPS                     = 1.0e-14                   # A very small number
 NumThreads              = 8
 
@@ -1226,10 +1227,16 @@ class ParachuteClass:
             nRad = nodeCount (linesRad)
 
             counts = [nCirc, nRad, nCirc, nRad]
-            for surface, lines in row:
+            for iGore in range (len (row)):
+                surface, lines = row[iGore]
                 for i in range (len (lines)):
                     mesh.setTransfiniteCurve (lines[i], counts[i])
-                mesh.setTransfiniteSurface (surface)
+
+                # Alternate triangle diagonals between adjacent gores
+                arrangement = "Left"
+                if flagAltGoreDiags and iGore % 2 != 0:
+                    arrangement = "Right"
+                mesh.setTransfiniteSurface (surface, arrangement)
                 if recombine:
                     mesh.setRecombine (dimSurf, surface)
 
